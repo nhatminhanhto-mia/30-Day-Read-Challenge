@@ -3,11 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>30-Day IELTS Reading Hub — Học Khoa Học (Reading · Listening · Writing)</title>
+   <title>30-Day IELTS Reading Hub — Học Khoa Học (Reading · Listening · Writing)</title>
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="apple-touch-icon" href="favicon.png">
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -168,6 +171,25 @@
         </button>
       </div>
 
+      <!-- Google / Firebase Cloud Sync Card -->
+      <div class="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="fbDot" class="w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0"></span>
+            <div class="min-w-0">
+              <div id="fbUserName" class="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">Chưa đăng nhập Google</div>
+              <div id="fbSyncText" class="text-[11px] text-slate-600 dark:text-slate-400 truncate">Đăng nhập để đồng bộ giữa Laptop & Điện thoại</div>
+            </div>
+          </div>
+          <button id="fbAuthBtn" class="shrink-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">Đăng nhập</button>
+        </div>
+        <div id="fbActionsRow" class="hidden grid-cols-2 gap-2 pt-1">
+          <button id="fbPullBtn" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 transition">↓ Tải mới nhất từ Cloud</button>
+          <button id="fbPushBtn" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-50 transition">↑ Đẩy bản này lên Cloud</button>
+        </div>
+        <div id="fbErrorBox" class="hidden text-[11px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg px-2.5 py-1.5"></div>
+      </div>
+
       <div id="backupStats" class="grid grid-cols-3 gap-2 text-center rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 text-xs">
         <div><div class="font-extrabold text-sm text-indigo-600 dark:text-indigo-400" id="bsDone">0/30</div><div class="text-slate-500">Bài xong</div></div>
         <div><div class="font-extrabold text-sm text-teal-600 dark:text-teal-400" id="bsSrs">0</div><div class="text-slate-500">Thẻ SRS</div></div>
@@ -307,6 +329,7 @@
         </div>
         <button id="openBackupBtn" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-semibold transition" title="Sao lưu & Khôi phục tiến trình">
           <i data-lucide="save" class="w-4 h-4"></i>
+          <span id="headerSyncDot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
           <span class="hidden sm:inline" id="headerSaveStatus">Đã lưu</span>
         </button>
         <button id="themeToggle" class="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition" title="Đổi giao diện Sáng/Tối">
@@ -1374,7 +1397,8 @@
       srsReviewLessonOnly: null, // null => global due queue
       labTab: 'paraphrase',
       customVocab: [],
-      customHighlights: {}
+      customHighlights: {},
+      _savedAt: 0
     });
 
     function loadState() {
@@ -1390,16 +1414,106 @@
     let state = loadState();
     let lastSavedAt = null;
     let storageAvailable = true;
-    function saveState() {
-      try {
+    let fbApp = null, fbAuth = null, fbDb = null, fbUser = null, fbUnsub = null;
+    let fbPushTimer = null;
+    let isApplyingRemote = false;
+
+    const FIREBASE_CONFIG = {
+      apiKey: "AIzaSyAq_qSPI7XsYX_FDmEQTp5fnECm0d2MSvc",
+      authDomain: "day-reading-challenge.firebaseapp.com",
+      projectId: "day-reading-challenge",
+      storageBucket: "day-reading-challenge.firebasestorage.app",
+      messagingSenderId: "622523536236",
+      appId: "1:622523536236:web:95e98806fd3e2102d09949"
+    };
+
+    function hasProgress(st) {
+      if (!st || typeof st !== 'object') return false;
+      const done = Object.keys(st.completed || {}).length;
+      const srs = Object.keys(st.srs || {}).length;
+      const cv = (st.customVocab || []).length;
+      const hl = Object.values(st.customHighlights || {}).some(arr => Array.isArray(arr) && arr.length > 0);
+      const pr = Object.values(st.predictions || {}).some(v => (v || '').trim().length > 0);
+      const wr = Object.values(st.writings || {}).some(w => w && ((w.draft || '').trim() || (w.point || '').trim() || (w.explain || '').trim() || (w.example || '').trim() || (w.link || '').trim()));
+      return (done + srs + cv) > 0 || hl || pr || wr;
+    }
+
+    function setSyncUi(mode, text) {
+      const dot = document.getElementById('fbDot');
+      const hDot = document.getElementById('headerSyncDot');
+      const stEl = document.getElementById('headerSaveStatus');
+      const txt = document.getElementById('fbSyncText');
+      const colors = {
+        synced: 'bg-emerald-500',
+        syncing: 'bg-amber-400 animate-pulse',
+        offline: 'bg-slate-400',
+        error: 'bg-rose-500'
+      };
+      if (dot) dot.className = `w-2.5 h-2.5 rounded-full shrink-0 ${colors[mode] || colors.offline}`;
+      if (hDot) hDot.className = `w-2 h-2 rounded-full ${colors[mode] || colors.offline}`;
+      if (txt && text) txt.textContent = text;
+      if (stEl) {
+        if (fbUser) stEl.textContent = mode === 'syncing' ? 'Đang đồng bộ...' : (mode === 'error' ? 'Lỗi đồng bộ' : 'Đã đồng bộ');
+        else stEl.textContent = storageAvailable ? 'Đã lưu máy' : 'Chưa lưu';
+      }
+    }
+
+    function showFbError(msg) {
+      const box = document.getElementById('fbErrorBox');
+      if (!box) return;
+      if (!msg) { box.classList.add('hidden'); box.textContent = ''; return; }
+      box.textContent = msg;
+      box.classList.remove('hidden');
+    }
+
+    function getSyncPayload() {
+      // Only sync progress & preferences (keep transient UI view cleanly local if desired, or sync all)
+      return {
+        themeFilter: state.themeFilter,
+        darkMode: !!state.darkMode,
+        completed: state.completed || {},
+        predictions: state.predictions || {},
+        writings: state.writings || {},
+        srs: state.srs || {},
+        streak: state.streak || { count: 0, lastDate: null },
+        highlightVocab: state.highlightVocab !== false,
+        speechRate: Number(state.speechRate) || 1.0,
+        customVocab: state.customVocab || [],
+        customHighlights: state.customHighlights || {},
+        _savedAt: Number(state._savedAt) || Date.now()
+      };
+    }
+
+    function scheduleCloudPush() {
+      if (!fbDb || !fbUser || isApplyingRemote) return;
+      setSyncUi('syncing', 'Đang đẩy bản mới nhất lên Cloud...');
+      clearTimeout(fbPushTimer);
+      fbPushTimer = setTimeout(async () => {
+        try {
+          await fbDb.collection('users').doc(fbUser.uid).set(getSyncPayload());
+          showFbError('');
+          setSyncUi('synced', `Cloud đã lưu lúc ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
+        } catch (err) {
+          setSyncUi('error', 'Không đẩy được lên Cloud (kiểm tra Firestore Rules).');
+          showFbError('Lỗi Firestore: ' + (err && err.message ? err.message : err));
+        }
+      }, 650);
+    }
+
+    function saveState(skipCloud = false) {
+      if (!isApplyingRemote && !skipCloud) {
         lastSavedAt = Date.now();
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, _savedAt: lastSavedAt }));
+        state._savedAt = lastSavedAt;
+      }
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         storageAvailable = true;
       } catch (e) {
         storageAvailable = false;
       }
       const stEl = document.getElementById('headerSaveStatus');
-      if (stEl) stEl.textContent = storageAvailable ? 'Đã lưu' : 'Chưa lưu';
+      if (stEl && !fbUser) stEl.textContent = storageAvailable ? 'Đã lưu máy' : 'Chưa lưu';
+      if (!skipCloud && !isApplyingRemote) scheduleCloudPush();
     }
     function formatSavedTime(ts) {
       if (!ts) return 'Chưa có mốc lưu mới trong phiên này.';
@@ -3034,8 +3148,6 @@
       showToast('Đã đặt lại toàn bộ tiến trình.');
     });
 
-    // Save safely before closing tab
-    window.addEventListener('beforeunload', () => { saveState(); });
 
     // Custom Highlight & Vocab Modal logic
     function hideSelBar() {
@@ -3131,6 +3243,198 @@
       const bar = document.getElementById('selectionToolbar');
       if (bar && !bar.classList.contains('hidden') && !bar.contains(e.target)) hideSelBar();
     });
+
+    // ==================== FIREBASE GOOGLE SYNC (Last-Write-Wins + Empty-State Guard) ====================
+    function applyRemoteData(remote, announce) {
+      isApplyingRemote = true;
+      try {
+        const curView = state.view;
+        const curLesson = state.activeLessonId;
+        const curStep = state.activeStep;
+        state = {
+          ...defaultState(),
+          ...state,
+          ...remote,
+          view: curView,
+          activeLessonId: curLesson,
+          activeStep: curStep,
+          _savedAt: Number(remote._savedAt) || Date.now()
+        };
+        lastSavedAt = state._savedAt;
+        document.documentElement.classList.toggle('dark', !!state.darkMode);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+      isApplyingRemote = false;
+
+      // Preserve active typing focus if user isn't currently editing another field
+      const activeId = document.activeElement && document.activeElement.id;
+      const activeTag = document.activeElement && document.activeElement.tagName;
+      if (activeTag === 'TEXTAREA' || activeTag === 'INPUT') {
+        const el = document.activeElement;
+        if (activeId === 'predictInput' && state.activeLessonId) {
+          const v = state.predictions[state.activeLessonId] || '';
+          if (el.value !== v) el.value = v;
+        } else if (activeId === 'writingDraft' && state.activeLessonId) {
+          const v = (state.writings[state.activeLessonId] && state.writings[state.activeLessonId].draft) || '';
+          if (el.value !== v) el.value = v;
+        }
+        updateHeaderBadges();
+      } else {
+        render();
+      }
+      updateBackupModalStats();
+      setSyncUi('synced', `Đã đồng bộ bản mới nhất (${new Date(state._savedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})`);
+      if (announce) showToast('Đã cập nhật tiến trình mới nhất từ Cloud!');
+    }
+
+    async function reconcileOnLogin(user) {
+      fbUser = user;
+      const nameEl = document.getElementById('fbUserName');
+      const btnEl = document.getElementById('fbAuthBtn');
+      const actRow = document.getElementById('fbActionsRow');
+      if (nameEl) nameEl.textContent = user.displayName || user.email || 'Đã đăng nhập Google';
+      if (btnEl) btnEl.textContent = 'Đăng xuất';
+      if (actRow) { actRow.classList.remove('hidden'); actRow.classList.add('grid'); }
+      setSyncUi('syncing', 'Đang kiểm tra bản mới nhất trên Cloud...');
+      showFbError('');
+
+      const docRef = fbDb.collection('users').doc(user.uid);
+      try {
+        const snap = await docRef.get();
+        const localHas = hasProgress(state);
+        const localTs = Number(state._savedAt) || 0;
+
+        if (snap.exists) {
+          const cloud = snap.data() || {};
+          const cloudHas = hasProgress(cloud);
+          const cloudTs = Number(cloud._savedAt) || 0;
+
+          // CRITICAL RULE: Never let an empty/older device overwrite a richer/newer Cloud copy!
+          if (cloudHas && (!localHas || cloudTs >= localTs)) {
+            applyRemoteData(cloud, true);
+          } else if (localHas && (!cloudHas || localTs > cloudTs)) {
+            await docRef.set(getSyncPayload());
+            setSyncUi('synced', 'Đã đẩy bản mới nhất trên máy này lên Cloud.');
+            showToast('Máy này mới hơn — đã cập nhật lên Cloud!');
+          } else {
+            setSyncUi('synced', 'Đã kết nối Cloud (chưa có dữ liệu tiến trình).');
+          }
+        } else {
+          // No cloud doc yet: only upload if this device actually has progress
+          if (localHas) {
+            await docRef.set(getSyncPayload());
+            setSyncUi('synced', 'Đã tạo bản sao Cloud đầu tiên từ máy này.');
+            showToast('Đã đồng bộ tiến trình hiện tại lên Cloud!');
+          } else {
+            setSyncUi('synced', 'Đã kết nối Google (sẵn sàng lưu tự động).');
+          }
+        }
+      } catch (err) {
+        setSyncUi('error', 'Không đọc được Firestore.');
+        showFbError('Hãy bật Cloud Firestore & dán Security Rules trong Firebase Console. (' + (err && err.message ? err.message : err) + ')');
+      }
+
+      // Attach real-time listener for live cross-device sync
+      if (fbUnsub) fbUnsub();
+      fbUnsub = docRef.onSnapshot(snap => {
+        if (!snap.exists || snap.metadata.hasPendingWrites) return;
+        const cloud = snap.data() || {};
+        const cloudTs = Number(cloud._savedAt) || 0;
+        const localTs = Number(state._savedAt) || 0;
+        if (cloudTs > localTs && hasProgress(cloud)) {
+          applyRemoteData(cloud, false);
+        }
+      }, () => {});
+    }
+
+    function initFirebase() {
+      if (typeof firebase === 'undefined') {
+        setSyncUi('offline', 'Không tải được Firebase SDK.');
+        return;
+      }
+      try {
+        fbApp = firebase.apps.length ? firebase.app() : firebase.initializeApp(FIREBASE_CONFIG);
+        fbAuth = firebase.auth();
+        fbDb = firebase.firestore();
+        fbAuth.onAuthStateChanged(user => {
+          if (user) {
+            reconcileOnLogin(user);
+          } else {
+            fbUser = null;
+            if (fbUnsub) { fbUnsub(); fbUnsub = null; }
+            const nameEl = document.getElementById('fbUserName');
+            const btnEl = document.getElementById('fbAuthBtn');
+            const actRow = document.getElementById('fbActionsRow');
+            if (nameEl) nameEl.textContent = 'Chưa đăng nhập Google';
+            if (btnEl) btnEl.textContent = 'Đăng nhập';
+            if (actRow) { actRow.classList.add('hidden'); actRow.classList.remove('grid'); }
+            setSyncUi('offline', 'Đăng nhập để đồng bộ giữa Laptop & Điện thoại');
+          }
+        });
+      } catch (err) {
+        setSyncUi('error', 'Lỗi khởi tạo Firebase.');
+      }
+    }
+
+    document.getElementById('fbAuthBtn').addEventListener('click', async () => {
+      if (!fbAuth) { showToast('Firebase chưa sẵn sàng.'); return; }
+      showFbError('');
+      if (fbUser) {
+        await fbAuth.signOut();
+        showToast('Đã đăng xuất Google.');
+        return;
+      }
+      const provider = new firebase.auth.GoogleAuthProvider();
+      try {
+        await fbAuth.signInWithPopup(provider);
+      } catch (err) {
+        if (err && (err.code === 'auth/popup-blocked' || err.code === 'auth/operation-not-supported-in-this-environment')) {
+          try {
+            await fbAuth.signInWithRedirect(provider);
+          } catch (e2) {
+            showFbError('Môi trường xem trước hiện tại chặn đăng nhập Google popup. Hãy mở file HTML trên trình duyệt hoặc host lên Firebase Hosting.');
+          }
+        } else if (err && err.code === 'auth/unauthorized-domain') {
+          showFbError('Tên miền chưa được thêm vào Authorized domains trong Firebase Console → Authentication → Settings.');
+        } else {
+          showFbError('Không đăng nhập được: ' + (err && err.message ? err.message : err));
+        }
+      }
+    });
+
+    document.getElementById('fbPullBtn').addEventListener('click', async () => {
+      if (!fbDb || !fbUser) return;
+      try {
+        setSyncUi('syncing', 'Đang tải từ Cloud...');
+        const snap = await fbDb.collection('users').doc(fbUser.uid).get();
+        if (snap.exists) { applyRemoteData(snap.data() || {}, true); showFbError(''); }
+        else { setSyncUi('synced', 'Cloud chưa có dữ liệu.'); showToast('Chưa có bản lưu nào trên Cloud.'); }
+      } catch (err) {
+        setSyncUi('error', 'Lỗi tải từ Cloud.');
+        showFbError(String(err && err.message ? err.message : err));
+      }
+    });
+
+    document.getElementById('fbPushBtn').addEventListener('click', async () => {
+      if (!fbDb || !fbUser) return;
+      try {
+        state._savedAt = Date.now();
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        setSyncUi('syncing', 'Đang đẩy lên Cloud...');
+        await fbDb.collection('users').doc(fbUser.uid).set(getSyncPayload());
+        setSyncUi('synced', 'Đã đẩy bản trên máy này lên Cloud.');
+        showFbError('');
+        showToast('Đã ghi đè Cloud bằng tiến trình máy này!');
+      } catch (err) {
+        setSyncUi('error', 'Lỗi đẩy lên Cloud.');
+        showFbError(String(err && err.message ? err.message : err));
+      }
+    });
+
+    // Save safely before closing tab (don't bump _savedAt if nothing changed)
+    window.addEventListener('beforeunload', () => { saveState(true); });
+
+    initFirebase();
 
     // Keyboard shortcuts for SRS flashcards
     document.addEventListener('keydown', e => {
